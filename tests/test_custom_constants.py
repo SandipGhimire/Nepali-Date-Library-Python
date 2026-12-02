@@ -3,7 +3,7 @@ Tests for custom calendar data: ``define_constants``, ``validate_constants`` and
 subclasses that override ``constants()``.
 """
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -19,6 +19,11 @@ from nepali_date_library.helper.utils import find_year_index, process_constants
 
 DAY_MS = 86_400_000
 DEFAULT_EPOCH = BUNDLED_CONSTANTS["epoch"]
+UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def utc_from_ms(ms):
+    return UNIX_EPOCH + timedelta(milliseconds=ms)
 
 
 def names(count, prefix, start=0):
@@ -26,9 +31,7 @@ def names(count, prefix, start=0):
 
 
 def ad_of(days_since_epoch, epoch=DEFAULT_EPOCH):
-    return datetime.fromtimestamp(
-        (epoch + days_since_epoch * DAY_MS) / 1000, tz=timezone.utc
-    ).strftime("%Y-%m-%d")
+    return utc_from_ms(epoch + days_since_epoch * DAY_MS).strftime("%Y-%m-%d")
 
 
 def utc_ms(year, month, day, hour=0, minute=0, second=0, millisecond=0):
@@ -569,10 +572,7 @@ class TestConstruction:
         assert ymd(d) == "3002-06-01"
 
     def test_the_epoch_day_is_the_first_custom_day(self):
-        assert (
-            ymd(Cal(datetime.fromtimestamp(DEFAULT_EPOCH / 1000, tz=timezone.utc)))
-            == "3000-01-01"
-        )
+        assert ymd(Cal(utc_from_ms(DEFAULT_EPOCH))) == "3000-01-01"
 
     def test_instants_outside_the_range_are_rejected(self):
         with pytest.raises(ValueError, match="out of the supported range"):
@@ -668,9 +668,7 @@ class TestClassLevelHelpers:
         assert NepaliDate.is_valid(2080, 0, 31)
 
     def test_minimum_and_maximum_follow_the_custom_calendar(self):
-        assert Cal.minimum() == datetime.fromtimestamp(
-            DEFAULT_EPOCH / 1000, tz=timezone.utc
-        )
+        assert Cal.minimum() == utc_from_ms(DEFAULT_EPOCH)
         assert int(Cal.maximum().timestamp() * 1000) == DEFAULT_EPOCH + 1097 * DAY_MS
         assert Cal.maximum().strftime("%Y-%m-%d") == ad_of(1097)
 
@@ -970,9 +968,7 @@ class TestExtendedCalendar:
         assert Extended.minimum() == NepaliDate.minimum()
 
     def test_converts_the_day_after_the_old_maximum_only_in_the_subclass(self):
-        after = datetime.fromtimestamp(
-            NepaliDate.maximum().timestamp() + 86400, tz=timezone.utc
-        )
+        after = NepaliDate.maximum() + timedelta(days=1)
         with pytest.raises(ValueError, match="out of the supported range"):
             NepaliDate(after)
         assert ymd(Extended(after)) == "2101-01-01"

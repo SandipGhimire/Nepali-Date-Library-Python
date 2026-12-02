@@ -14,6 +14,12 @@ _PROCESSED_CACHE: "OrderedDict[int, Tuple[Any, ProcessedNepaliConstants]]" = (
     OrderedDict()
 )
 _PROCESSED_CACHE_SIZE = 64
+_UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _utc_from_ms(ms: Union[int, float]) -> datetime:
+    """Convert Unix epoch milliseconds to a UTC-aware datetime (supports pre-1970 on Windows)."""
+    return _UNIX_EPOCH + timedelta(milliseconds=ms)
 
 
 # -----------------------------------------------------------------------------------
@@ -168,9 +174,7 @@ class NepaliDate:
         elif isinstance(year_or_date, int) and month is not None and day is not None:
             self.set(year_or_date, month, day)
         elif isinstance(year_or_date, int):
-            self.set_english_date(
-                datetime.fromtimestamp(year_or_date / 1000, tz=timezone.utc)
-            )
+            self.set_english_date(_utc_from_ms(year_or_date))
         else:
             raise ValueError("Invalid argument syntax")
 
@@ -332,7 +336,7 @@ class NepaliDate:
 
         # Compute UTC timestamp
         utc_timestamp = epoch + d * 86400000
-        utc_date = datetime.fromtimestamp(utc_timestamp / 1000, tz=timezone.utc)
+        utc_date = _utc_from_ms(utc_timestamp)
 
         # Set the Gregorian and Nepali date
         self.set_english_date(utc_date)
@@ -541,7 +545,12 @@ class NepaliDate:
         Returns:
             int: Timestamp in milliseconds.
         """
-        return int(self.timestamp.timestamp() * 1000)
+        ts = (
+            self.timestamp
+            if self.timestamp.tzinfo is not None
+            else self.timestamp.replace(tzinfo=timezone.utc)
+        )
+        return int((ts - _UNIX_EPOCH).total_seconds() * 1000)
 
     # -------------------------------------------------------------------------
     # Set Year
@@ -679,9 +688,7 @@ class NepaliDate:
         Returns:
             datetime: Minimum supported Gregorian date.
         """
-        return datetime.fromtimestamp(
-            cls.get_constants()["epoch"] / 1000, tz=timezone.utc
-        )
+        return _utc_from_ms(cls.get_constants()["epoch"])
 
     # -------------------------------------------------------------------------
     # Maximum Date
@@ -696,10 +703,7 @@ class NepaliDate:
         """
         c = cls.get_constants()
         d_map = c["dateMap"]
-        return datetime.fromtimestamp(
-            (c["epoch"] + (d_map[-1]["daysTillNow"] - 1) * 86400000) / 1000,
-            tz=timezone.utc,
-        )
+        return _utc_from_ms(c["epoch"] + (d_map[-1]["daysTillNow"] - 1) * 86400000)
 
     # -------------------------------------------------------------------------
     # Days in Month
@@ -795,7 +799,7 @@ class NepaliDate:
         nepal_ms = utc_ms + nepal_offset_ms
         nepal_day_start_ms = (nepal_ms // 86400000) * 86400000
         true_ms = nepal_day_start_ms - nepal_offset_ms
-        result.timestamp = datetime.fromtimestamp(true_ms / 1000, tz=timezone.utc)
+        result.timestamp = _utc_from_ms(true_ms)
         return result
 
     # -------------------------------------------------------------------------
@@ -815,7 +819,7 @@ class NepaliDate:
         nepal_ms = utc_ms + nepal_offset_ms
         nepal_day_start_ms = (nepal_ms // 86400000) * 86400000
         true_ms = nepal_day_start_ms + 86400000 - 1 - nepal_offset_ms
-        result.timestamp = datetime.fromtimestamp(true_ms / 1000, tz=timezone.utc)
+        result.timestamp = _utc_from_ms(true_ms)
         return result
 
     # -------------------------------------------------------------------------
