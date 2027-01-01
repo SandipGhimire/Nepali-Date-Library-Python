@@ -319,6 +319,17 @@ class NepaliDate:
         result.set(year, month, day)
         return result
 
+    def _with_date_and_time(self, year: int, month: int, day: int) -> "NepaliDate":
+        """Like `_with_date`, but keep the time of day of this instance."""
+        result = self._with_date(year, month, day)
+        days = self._day_number(result) - self._day_number(self)
+        result.timestamp = self.timestamp + timedelta(days=days)
+        return result
+
+    def _day_number(self, date: "NepaliDate") -> int:
+        """Count whole days on this calendar's wall clock, ignoring the time of day."""
+        return (date.get_time() + self.get_constants()["utcOffsetMs"]) // MS_PER_DAY
+
     # -----------------------------------------------------------------------------------
     # Set Nepali date manually
     # -----------------------------------------------------------------------------------
@@ -626,7 +637,7 @@ class NepaliDate:
     # -------------------------------------------------------------------------
     def add_months(self, months: int) -> "NepaliDate":
         """
-        Add the specified number of months to the current Nepali date.
+        Add the specified number of months to the current Nepali date, keeping the time of day.
 
         If the target month has fewer days than the current day,
         the day is capped at the last day of the target month.
@@ -660,14 +671,14 @@ class NepaliDate:
 
         new_day = min(self.day, days_in_new_month)
 
-        return self._with_date(new_year, new_month, new_day)
+        return self._with_date_and_time(new_year, new_month, new_day)
 
     # -------------------------------------------------------------------------
     # Add Years
     # -------------------------------------------------------------------------
     def add_years(self, years: int) -> "NepaliDate":
         """
-        Add the specified number of years to the current Nepali date.
+        Add the specified number of years to the current Nepali date, keeping the time of day.
 
         If the current day/month does not exist in the target year
         (e.g., leap day), the day is capped.
@@ -692,7 +703,7 @@ class NepaliDate:
         days_in_new_year_month = d_map[year_index]["days"][self.month]
         new_day = min(self.day, days_in_new_year_month)
 
-        return self._with_date(new_year, self.month, new_day)
+        return self._with_date_and_time(new_year, self.month, new_day)
 
     # -------------------------------------------------------------------------
     # Minimum Date
@@ -774,6 +785,8 @@ class NepaliDate:
         """
         Calculate the difference between two dates in the specified unit.
 
+        Only the calendar dates count, not the time of day.
+
         Args:
             date (NepaliDate): Date to compare with.
             unit (str): Unit for the difference ('day', 'month', or 'year').
@@ -785,10 +798,7 @@ class NepaliDate:
             ValueError: If an invalid unit is provided.
         """
         if unit == "day":
-            ts1 = self.timestamp.replace(tzinfo=None)
-            ts2 = date.timestamp.replace(tzinfo=None)
-            delta = ts1 - ts2
-            return delta.days
+            return self._day_number(self) - self._day_number(date)
 
         elif unit == "month":
             year_diff = self.year - date.year

@@ -437,3 +437,47 @@ def test_get_calendar_days_structure():
 def test_get_calendar_days_rejects_invalid_month():
     with pytest.raises(ValueError):
         NepaliDate.get_calendar_days(2080, 12)
+
+
+# -----------------------------------------------------------------------------------
+# Time of day
+# -----------------------------------------------------------------------------------
+def _moments():
+    """The same day at 00:00, 05:45, 12:00:30.250 and 23:59:59.999 in Nepal."""
+    noon = NepaliDate(datetime(2024, 5, 14, 6, 15, 30, 250000, tzinfo=timezone.utc))
+    return [noon.start_of_day(), NepaliDate("2081-02-01"), noon, noon.end_of_day()]
+
+
+def _time(d):
+    return (d.get_hours(), d.get_minutes(), d.get_seconds(), d.get_milliseconds())
+
+
+def test_arithmetic_keeps_the_time_of_day():
+    for d in _moments():
+        for moved in (
+            d.add_days(40),
+            d.add_months(5),
+            d.add_months(-14),
+            d.add_years(3),
+            d.add_years(-100),
+        ):
+            assert _time(moved) == _time(d)
+            assert str(NepaliDate(moved.get_time())) == str(moved)
+        assert str(d.add_months(5)) == "2081/7/1"
+        assert str(d.add_years(3)) == "2084/2/1"
+
+
+def test_start_of_month_and_year_are_at_midnight():
+    for d in _moments():
+        assert _time(d.start_of_month()) == (0, 0, 0, 0)
+        assert _time(d.start_of_year()) == (0, 0, 0, 0)
+        assert str(d.start_of_year()) == "2081/1/1"
+
+
+def test_time_of_day_does_not_change_a_difference_in_days():
+    for a in _moments():
+        for b in _moments():
+            assert a.diff(b, "day") == 0
+            assert a.add_days(6).diff(b, "day") == 6
+            assert b.diff(a.add_days(6), "day") == -6
+            assert a.add_months(1).diff(b, "day") == a.days_in_month()
