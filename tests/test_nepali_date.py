@@ -474,6 +474,21 @@ def test_start_of_month_and_year_are_at_midnight():
         assert str(d.start_of_year()) == "2081/1/1"
 
 
+def test_quarters_cover_whole_days():
+    fiscal = NepaliDate.get_fiscal_quarters(2081)
+    quarters = [
+        *NepaliDate.get_quarters(2081).values(),
+        *fiscal.values(),
+        *(d.fiscal_quarter_dates() for d in _moments()),
+    ]
+    assert len(quarters) == 12
+    for quarter in quarters:
+        assert quarter["start"].get_date() == 1
+        assert _time(quarter["start"]) == (0, 0, 0, 0)
+        assert _time(quarter["end"]) == (23, 59, 59, 999)
+    assert fiscal["Q2"]["start"].get_time() - fiscal["Q1"]["end"].get_time() == 1
+
+
 def test_time_of_day_does_not_change_a_difference_in_days():
     for a in _moments():
         for b in _moments():

@@ -1215,7 +1215,7 @@ class NepaliDate:
         nepali_year = year if year is not None else cls._today_fields()[0]
         start_month = (quarter - 1) * 3
 
-        start = cls._construct(nepali_year, start_month, 1)
+        start = cls._construct(nepali_year, start_month, 1).start_of_day()
         end = start.add_months(2).end_of_month()
 
         return {"start": start, "end": end}
@@ -1331,7 +1331,7 @@ class NepaliDate:
             end_year += 1
             end_month -= 12
 
-        start = cls._construct(start_year, start_month, 1)
+        start = cls._construct(start_year, start_month, 1).start_of_day()
         end = cls._construct(end_year, end_month, 1).end_of_month()
 
         return {"start": start, "end": end}
@@ -1370,7 +1370,7 @@ class NepaliDate:
         # Fiscal quarters match calendar quarters: Q4 is Baisakh to Ashadh of this same BS year.
         start_month = 0 if current_quarter == 4 else current_quarter * 3
         return {
-            "start": self._with_date(self.year, start_month, 1),
+            "start": self._with_date(self.year, start_month, 1).start_of_day(),
             "end": self._with_date(self.year, start_month + 2, 1).end_of_month(),
         }
 
