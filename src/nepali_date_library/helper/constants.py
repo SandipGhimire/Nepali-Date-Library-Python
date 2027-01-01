@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
-from typing import TypedDict, List
+from types import MappingProxyType
+from typing import TypedDict, List, cast
 
 from .nepali_constants import ProcessedNepaliConstants
 
@@ -868,17 +869,28 @@ month_short_np = [
 # Nepali digits in Devanagari script.
 number_np = ["०", "१", "२", "३", "४", "५", "६", "७", "८", "९"]
 
-BUNDLED_CONSTANTS: ProcessedNepaliConstants = {
-    "dateMap": nepali_date_map,
-    "epoch": EPOCH,
-    "utcOffsetMs": NEPAL_UTC_OFFSET_MS,
-    "weekEn": week_en,
-    "weekShortEn": week_short_en,
-    "weekNp": week_np,
-    "weekShortNp": week_short_np,
-    "monthEn": month_en,
-    "monthShortEn": month_short_en,
-    "monthNp": month_np,
-    "monthShortNp": month_short_np,
-    "numberNp": number_np,
-}
+# Read-only snapshot shared by every date in the process: an accidental write would otherwise
+# corrupt all conversions. The lists above stay ordinary lists, but editing them does not change
+# the calendar. To customise it, use define_constants() with a NepaliDate subclass.
+BUNDLED_CONSTANTS: ProcessedNepaliConstants = cast(
+    ProcessedNepaliConstants,
+    MappingProxyType(
+        {
+            "dateMap": tuple(
+                MappingProxyType({**entry, "days": tuple(entry["days"])})
+                for entry in nepali_date_map
+            ),
+            "epoch": EPOCH,
+            "utcOffsetMs": NEPAL_UTC_OFFSET_MS,
+            "weekEn": tuple(week_en),
+            "weekShortEn": tuple(week_short_en),
+            "weekNp": tuple(week_np),
+            "weekShortNp": tuple(week_short_np),
+            "monthEn": tuple(month_en),
+            "monthShortEn": tuple(month_short_en),
+            "monthNp": tuple(month_np),
+            "monthShortNp": tuple(month_short_np),
+            "numberNp": tuple(number_np),
+        }
+    ),
+)

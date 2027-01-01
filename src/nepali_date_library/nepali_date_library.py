@@ -1,11 +1,19 @@
+import copy
 from collections import OrderedDict
 from datetime import datetime, timezone, timedelta
 from typing import Tuple, Union, Dict, Optional, Any, List, Mapping
 from .helper.constants import BUNDLED_CONSTANTS
 from .helper.date_formatter import format_date
 from .helper.nepali_constants import ProcessedNepaliConstants
-from .helper.utils import find_year_index, process_constants
+from .helper.utils import (
+    MS_PER_DAY,
+    day_shift_ms,
+    days_before_month,
+    find_year_index,
+    process_constants,
+)
 import math
+import numbers
 
 # Processed snapshots keyed by the id of the raw constants a subclass returns. The raw object is
 # kept next to its snapshot so an id can never be mistaken for another object's after garbage
@@ -20,6 +28,46 @@ _UNIX_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 def _utc_from_ms(ms: Union[int, float]) -> datetime:
     """Convert Unix epoch milliseconds to a UTC-aware datetime (supports pre-1970 on Windows)."""
     return _UNIX_EPOCH + timedelta(milliseconds=ms)
+
+
+def _as_utc(date: datetime) -> datetime:
+    """Convert an aware datetime to UTC. Naive datetimes are taken as UTC and kept as they are."""
+    return date if date.utcoffset() is None else date.astimezone(timezone.utc)
+
+
+def _to_fields(
+    constants: ProcessedNepaliConstants, date: datetime
+) -> Tuple[int, int, int]:
+    """Convert a UTC (or naive) datetime to (year, 0-indexed month, day)."""
+    d_map = constants["dateMap"]
+    wall_clock = date + timedelta(milliseconds=constants["utcOffsetMs"])
+    days = (
+        wall_clock.toordinal()
+        - _UNIX_EPOCH.toordinal()
+        - constants["epoch"] // MS_PER_DAY
+    )
+
+    if days < 0 or days >= d_map[-1]["daysTillNow"]:
+        raise ValueError("Date is out of the supported range")
+
+    entry = d_map[find_year_index(d_map, days)]
+    days -= entry["daysTillNow"] - entry["totalDays"]
+
+    month = 0
+    while days >= entry["days"][month]:
+        days -= entry["days"][month]
+        month += 1
+
+    return entry["year"], month, days + 1
+
+
+def _is_valid_in(d_map: Any, year: Any, month: Any, day: Any) -> bool:
+    if not all(isinstance(value, numbers.Integral) for value in (year, month, day)):
+        return False
+    year_index = year - d_map[0]["year"]
+    if not 0 <= year_index < len(d_map) or not 0 <= month <= 11:
+        return False
+    return bool(1 <= day <= d_map[year_index]["days"][month])
 
 
 # -----------------------------------------------------------------------------------
@@ -234,65 +282,42 @@ class NepaliDate:
 
         Args:
             date (datetime):
-                Gregorian date to convert.
+                Gregorian date to convert. Aware datetimes are converted to UTC; naive ones
+                are taken as UTC.
 
         Example:
             >>> nd = NepaliDate()
             >>> nd.set_english_date(datetime(2023, 4, 14))
         """
+        date = _as_utc(date)
+        year, month, day = _to_fields(self.get_constants(), date)
+
         self.timestamp = date
+        self.year = year
+        self.month = month
+        self.day = day
 
-        c = self.get_constants()
-        d_map = c["dateMap"]
-        epoch = c["epoch"]
-        utc_offset_ms = c["utcOffsetMs"]
+    @classmethod
+    def _today_fields(cls) -> Tuple[int, int, int]:
+        return _to_fields(cls.get_constants(), datetime.now(timezone.utc))
 
-        nepal_wall_clock = date + timedelta(milliseconds=utc_offset_ms)
+    @classmethod
+    def _construct(cls, year: int, month: int, day: int) -> "NepaliDate":
+        # The class helpers have no instance to copy and so must go through the subclass
+        # constructor. One with other parameters would give a wrong date, so check it.
+        date = cls(year, month, day)
+        if (date.year, date.month, date.day) != (year, month, day):
+            raise TypeError(
+                f"{cls.__name__} must accept the NepaliDate constructor arguments "
+                "(year, month, day) to use this class method"
+            )
+        return date
 
-        # Convert to UTC timestamp in milliseconds
-        utc_time = int(
-            datetime(
-                nepal_wall_clock.year,
-                nepal_wall_clock.month,
-                nepal_wall_clock.day,
-                tzinfo=timezone.utc,
-            ).timestamp()
-            * 1000
-        )
-        days_count = (utc_time - epoch) // 86400000  # total days since epoch
-
-        if days_count < 0 or days_count >= d_map[-1]["daysTillNow"]:
-            raise ValueError("Date is out of the supported range")
-
-        idx = find_year_index(d_map, days_count)
-        tmp = d_map[idx]
-        days_count -= tmp["daysTillNow"] - tmp["totalDays"]
-
-        self.year = tmp["year"]
-        self.month = 0
-
-        # Find the correct month
-        while days_count >= tmp["days"][self.month]:
-            days_count -= tmp["days"][self.month]
-            self.month += 1
-
-        self.day = days_count + 1
-
-    def _timestamp_utc_ms(self) -> int:
-        ts = self.timestamp
-        return int(
-            datetime(
-                ts.year,
-                ts.month,
-                ts.day,
-                ts.hour,
-                ts.minute,
-                ts.second,
-                ts.microsecond,
-                tzinfo=timezone.utc,
-            ).timestamp()
-            * 1000
-        )
+    def _with_date(self, year: int, month: int, day: int) -> "NepaliDate":
+        """Copy this instance and move the copy to another Nepali date."""
+        result = self.clone()
+        result.set(year, month, day)
+        return result
 
     # -----------------------------------------------------------------------------------
     # Set Nepali date manually
@@ -322,21 +347,11 @@ class NepaliDate:
         if idx < 0 or idx >= len(d_map):
             raise ValueError("Nepal year out of range!")
 
-        tmp = d_map[idx]
-        d = tmp["daysTillNow"] - tmp["totalDays"]
-
-        # Handle month rollover
-        m = month % 12
-        mm = m if m >= 0 else 12 + m
-
-        for i in range(mm):
-            d += tmp["days"][i]
-
-        d += date - 1
-
-        # Compute UTC timestamp
-        utc_timestamp = epoch + d * 86400000
-        utc_date = _utc_from_ms(utc_timestamp)
+        # Python's modulo is never negative, so month rollover works both ways
+        days = days_before_month(d_map[idx], month % 12) + date - 1
+        utc_date = _utc_from_ms(
+            epoch + days * MS_PER_DAY + day_shift_ms(c["utcOffsetMs"])
+        )
 
         # Set the Gregorian and Nepali date
         self.set_english_date(utc_date)
@@ -369,10 +384,14 @@ class NepaliDate:
         """
         Create a copy of the current NepaliDate instance.
 
+        The copy is made without calling the constructor, so subclasses may have any
+        constructor and keep their extra attributes. Every method that returns a new date
+        builds on this one. Define ``__copy__`` if your subclass needs special copying.
+
         Returns:
             NepaliDate: A new instance with the same date and time.
         """
-        return self.__class__(self)
+        return copy.copy(self)
 
     # -----------------------------------------------------------------------------------
     # String Representation
@@ -545,12 +564,8 @@ class NepaliDate:
         Returns:
             int: Timestamp in milliseconds.
         """
-        ts = (
-            self.timestamp
-            if self.timestamp.tzinfo is not None
-            else self.timestamp.replace(tzinfo=timezone.utc)
-        )
-        return int((ts - _UNIX_EPOCH).total_seconds() * 1000)
+        ts = _as_utc(self.timestamp).replace(tzinfo=timezone.utc)
+        return (ts - _UNIX_EPOCH) // timedelta(milliseconds=1)
 
     # -------------------------------------------------------------------------
     # Set Year
@@ -602,7 +617,9 @@ class NepaliDate:
             NepaliDate: A new NepaliDate instance with the added days.
         """
         new_timestamp = self.timestamp + timedelta(days=days)
-        return self.__class__(new_timestamp)
+        result = self.clone()
+        result.set_english_date(new_timestamp)
+        return result
 
     # -------------------------------------------------------------------------
     # Add Months
@@ -643,7 +660,7 @@ class NepaliDate:
 
         new_day = min(self.day, days_in_new_month)
 
-        return self.__class__(new_year, new_month, new_day)
+        return self._with_date(new_year, new_month, new_day)
 
     # -------------------------------------------------------------------------
     # Add Years
@@ -675,7 +692,7 @@ class NepaliDate:
         days_in_new_year_month = d_map[year_index]["days"][self.month]
         new_day = min(self.day, days_in_new_year_month)
 
-        return self.__class__(new_year, self.month, new_day)
+        return self._with_date(new_year, self.month, new_day)
 
     # -------------------------------------------------------------------------
     # Minimum Date
@@ -688,7 +705,8 @@ class NepaliDate:
         Returns:
             datetime: Minimum supported Gregorian date.
         """
-        return _utc_from_ms(cls.get_constants()["epoch"])
+        c = cls.get_constants()
+        return _utc_from_ms(c["epoch"] + day_shift_ms(c["utcOffsetMs"]))
 
     # -------------------------------------------------------------------------
     # Maximum Date
@@ -703,7 +721,8 @@ class NepaliDate:
         """
         c = cls.get_constants()
         d_map = c["dateMap"]
-        return _utc_from_ms(c["epoch"] + (d_map[-1]["daysTillNow"] - 1) * 86400000)
+        last_day = c["epoch"] + (d_map[-1]["daysTillNow"] - 1) * MS_PER_DAY
+        return _utc_from_ms(last_day + day_shift_ms(c["utcOffsetMs"]))
 
     # -------------------------------------------------------------------------
     # Days in Month
@@ -743,7 +762,7 @@ class NepaliDate:
         Returns:
             int: Number of weeks.
         """
-        first_day = self.__class__(self.year, self.month, 1)
+        first_day = self._with_date(self.year, self.month, 1)
         first_day_of_week = first_day.get_day()
         total_days = self.days_in_month()
         return math.ceil((total_days + first_day_of_week) / 7)
@@ -795,7 +814,7 @@ class NepaliDate:
         c = self.get_constants()
         nepal_offset_ms = c["utcOffsetMs"]
         result = self.clone()
-        utc_ms = self._timestamp_utc_ms()
+        utc_ms = self.get_time()
         nepal_ms = utc_ms + nepal_offset_ms
         nepal_day_start_ms = (nepal_ms // 86400000) * 86400000
         true_ms = nepal_day_start_ms - nepal_offset_ms
@@ -815,7 +834,7 @@ class NepaliDate:
         c = self.get_constants()
         nepal_offset_ms = c["utcOffsetMs"]
         result = self.clone()
-        utc_ms = self._timestamp_utc_ms()
+        utc_ms = self.get_time()
         nepal_ms = utc_ms + nepal_offset_ms
         nepal_day_start_ms = (nepal_ms // 86400000) * 86400000
         true_ms = nepal_day_start_ms + 86400000 - 1 - nepal_offset_ms
@@ -876,7 +895,7 @@ class NepaliDate:
         Returns:
             NepaliDate: New instance set to the 1st day of the month.
         """
-        return self.__class__(self.year, self.month, 1).start_of_day()
+        return self._with_date(self.year, self.month, 1).start_of_day()
 
     # -------------------------------------------------------------------------
     # End of Month
@@ -888,7 +907,7 @@ class NepaliDate:
         Returns:
             NepaliDate: New instance set to the last day of the month.
         """
-        return self.__class__(self.year, self.month, self.days_in_month()).end_of_day()
+        return self._with_date(self.year, self.month, self.days_in_month()).end_of_day()
 
     # -------------------------------------------------------------------------
     # Start of Year
@@ -900,7 +919,7 @@ class NepaliDate:
         Returns:
             NepaliDate: New instance set to the 1st day of the first month (Baisakh).
         """
-        return self.__class__(self.year, 0, 1).start_of_day()
+        return self._with_date(self.year, 0, 1).start_of_day()
 
     # -------------------------------------------------------------------------
     # End of Year
@@ -915,7 +934,7 @@ class NepaliDate:
         d_map = self.get_constants()["dateMap"]
         year_index = self.year - d_map[0]["year"]
         days_in_chaitra = d_map[year_index]["days"][11]
-        return self.__class__(self.year, 11, days_in_chaitra).end_of_day()
+        return self._with_date(self.year, 11, days_in_chaitra).end_of_day()
 
     # -------------------------------------------------------------------------
     # Get Month Name
@@ -989,24 +1008,7 @@ class NepaliDate:
         Returns:
             bool: True if the date is valid within the supported range.
         """
-        # Resolved outside the try so a broken calendar is reported, not read as "invalid".
-        d_map = cls.get_constants()["dateMap"]
-        try:
-            if year < d_map[0]["year"] or year >= d_map[0]["year"] + len(d_map):
-                return False
-
-            if month < 0 or month > 11:
-                return False
-
-            year_index = year - d_map[0]["year"]
-            days_in_month = d_map[year_index]["days"][month]
-
-            if date < 1 or date > days_in_month:
-                return False
-
-            return True
-        except Exception:
-            return False
+        return _is_valid_in(cls.get_constants()["dateMap"], year, month, date)
 
     # -------------------------------------------------------------------------
     # Is Current Valid
@@ -1019,24 +1021,7 @@ class NepaliDate:
             bool: True if valid, False otherwise.
         """
         d_map = self.get_constants()["dateMap"]
-        try:
-            if self.year < d_map[0]["year"] or self.year >= d_map[0]["year"] + len(
-                d_map
-            ):
-                return False
-
-            if self.month < 0 or self.month > 11:
-                return False
-
-            year_index = self.year - d_map[0]["year"]
-            days_in_month = d_map[year_index]["days"][self.month]
-
-            if self.day < 1 or self.day > days_in_month:
-                return False
-
-            return True
-        except Exception:
-            return False
+        return _is_valid_in(d_map, self.year, self.month, self.day)
 
     # -------------------------------------------------------------------------
     # Get Calendar Days
@@ -1047,22 +1032,19 @@ class NepaliDate:
         Generate calendar grid days including leading/trailing days
         from adjacent months to fill a 6-week (42-cell) grid.
         """
-        if month < 0 or month > 11:
+        c = cls.get_constants()
+        d_map = c["dateMap"]
+        if not _is_valid_in(d_map, year, month, 1):
             raise ValueError("Invalid year or month")
 
-        cls.get_constants()  # surface an invalid calendar instead of reporting a bad month
-
-        try:
-            first_day = cls(year, month, 1)
-        except Exception:
-            raise ValueError("Invalid year or month")
-
-        d_map = first_day.get_constants()["dateMap"]
         min_year = d_map[0]["year"]
         max_year = min_year + len(d_map)
 
-        first_day_of_week = first_day.get_day()
         year_index = year - min_year
+        first_day_ms = (
+            c["epoch"] + days_before_month(d_map[year_index], month) * MS_PER_DAY
+        )
+        first_day_of_week = (_utc_from_ms(first_day_ms).weekday() + 1) % 7
         days_in_month = d_map[year_index]["days"][month]
 
         prev_month = month - 1
@@ -1220,10 +1202,10 @@ class NepaliDate:
         if quarter < 1 or quarter > 4 or not isinstance(quarter, int):
             raise ValueError("Invalid quarter, must be between 1-4")
 
-        nepali_year = year if year is not None else cls().get_year()
+        nepali_year = year if year is not None else cls._today_fields()[0]
         start_month = (quarter - 1) * 3
 
-        start = cls(nepali_year, start_month, 1)
+        start = cls._construct(nepali_year, start_month, 1)
         end = start.add_months(2).end_of_month()
 
         return {"start": start, "end": end}
@@ -1271,7 +1253,7 @@ class NepaliDate:
         Raises:
             ValueError: If the year is invalid.
         """
-        nepali_year = year if year is not None else cls().get_year()
+        nepali_year = year if year is not None else cls._today_fields()[0]
 
         return {
             "Q1": cls.get_quarter(1, nepali_year),
@@ -1293,9 +1275,7 @@ class NepaliDate:
         Returns:
             int: The starting year of the current fiscal year.
         """
-        today = cls()
-        year = today.get_year()
-        month = today.get_month()
+        year, month, _ = cls._today_fields()
         return year - 1 if month < 3 else year
 
     # -------------------------------------------------------------------------
@@ -1341,8 +1321,8 @@ class NepaliDate:
             end_year += 1
             end_month -= 12
 
-        start = cls(start_year, start_month, 1)
-        end = cls(end_year, end_month, 1).end_of_month()
+        start = cls._construct(start_year, start_month, 1)
+        end = cls._construct(end_year, end_month, 1).end_of_month()
 
         return {"start": start, "end": end}
 
@@ -1371,14 +1351,18 @@ class NepaliDate:
     # -------------------------------------------------------------------------
     def fiscal_quarter_dates(self) -> Dict[str, "NepaliDate"]:
         """
-        Return the start and end dates of the current fiscal year quarter.
+        Return the start and end dates of the fiscal year quarter that contains this date.
 
         Returns:
             Dict[str, NepaliDate]: Dictionary with 'start' and 'end' keys.
         """
         current_quarter = self.fiscal_quarter()
-        current_fiscal_year = self.__class__.current_fiscal_year()
-        return self.__class__.get_fiscal_quarter(current_quarter, current_fiscal_year)
+        # Fiscal quarters match calendar quarters: Q4 is Baisakh to Ashadh of this same BS year.
+        start_month = 0 if current_quarter == 4 else current_quarter * 3
+        return {
+            "start": self._with_date(self.year, start_month, 1),
+            "end": self._with_date(self.year, start_month + 2, 1).end_of_month(),
+        }
 
     # -------------------------------------------------------------------------
     # Get Fiscal Year Quarters
@@ -1415,12 +1399,16 @@ class NepaliDate:
     # -------------------------------------------------------------------------
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, NepaliDate):
-            raise ValueError("Invalid argument syntax")
+            return NotImplemented
         return (
             self.year == other.year
             and self.month == other.month
             and self.day == other.day
         )
+
+    # Dates can be changed in place (set(), parse(), ...), so like other mutable types they are
+    # deliberately unhashable. Use str(date) or date.get_time() as a set member or dict key.
+    __hash__ = None  # type: ignore[assignment]
 
     # -------------------------------------------------------------------------
     # Less than operator

@@ -1,5 +1,7 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional, Type
+
+from .utils import day_shift_ms
 
 if TYPE_CHECKING:
     from nepali_date_library import NepaliDate
@@ -53,7 +55,8 @@ def ADtoBS(adDate: str, date_class: Optional[Type["NepaliDate"]] = None) -> str:
     cls = date_class if date_class is not None else NepaliDate
 
     try:
-        nd = cls(ad)
+        shift = day_shift_ms(cls.get_constants()["utcOffsetMs"])
+        nd = cls(ad + timedelta(milliseconds=shift))
         return nd.format("YYYY-MM-DD")
     except Exception as e:
         raise ValueError(f"Fail to convert AD to BS, Error Detail: {str(e)}")
@@ -101,7 +104,11 @@ def BStoAD(bsDate: str, date_class: Optional[Type["NepaliDate"]] = None) -> str:
 
     try:
         nepali_date_instance = cls(bsDate)
-        english_date = nepali_date_instance.get_english_date().strftime("%Y-%m-%d")
-        return english_date
+        # The AD date is the one on the calendar's own wall clock, whatever its UTC offset.
+        offset = nepali_date_instance.get_constants()["utcOffsetMs"]
+        wall_clock = nepali_date_instance.get_english_date() + timedelta(
+            milliseconds=offset
+        )
+        return wall_clock.strftime("%Y-%m-%d")
     except Exception as e:
         raise ValueError(f"Fail to convert BS to AD, Error Detail: {str(e)}")

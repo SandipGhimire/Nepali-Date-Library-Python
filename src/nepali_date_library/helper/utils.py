@@ -1,3 +1,4 @@
+import math
 from types import MappingProxyType
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
@@ -9,7 +10,7 @@ from .nepali_constants import (
     ProcessedNepaliConstants,
 )
 
-_MS_PER_DAY = 86_400_000
+MS_PER_DAY = 86_400_000
 _MAX_DAYS_IN_MONTH = 32
 
 _CONSTANT_KEYS = (
@@ -111,7 +112,7 @@ def validate_constants(constants: Mapping[str, Any]) -> None:
                 )
 
     epoch = constants["epoch"]
-    if not _is_int(epoch) or epoch % _MS_PER_DAY != 0:
+    if not _is_int(epoch) or epoch % MS_PER_DAY != 0:
         _fail(
             "epoch must be an integer number of milliseconds on a UTC midnight boundary"
         )
@@ -188,6 +189,20 @@ def process_constants(constants: Mapping[str, Any]) -> ProcessedNepaliConstants:
         snapshot[key] = tuple(constants[key])
 
     return MappingProxyType(snapshot)  # type: ignore[return-value]
+
+
+def day_shift_ms(utc_offset_ms: float) -> int:
+    """
+    Milliseconds to add to a calendar day's UTC midnight so that the instant still falls on that
+    day once the offset is applied. Zero for offsets of 0 to 24 hours (Nepal included); for any
+    other offset it points at local midnight.
+    """
+    return 0 if 0 <= utc_offset_ms < MS_PER_DAY else math.ceil(-utc_offset_ms)
+
+
+def days_before_month(entry: Mapping[str, Any], month: int) -> int:
+    """Days from the epoch to the first day of a month."""
+    return int(entry["daysTillNow"] - entry["totalDays"] + sum(entry["days"][:month]))
 
 
 def find_year_index(date_map: Sequence[Mapping[str, Any]], days_count: int) -> int:

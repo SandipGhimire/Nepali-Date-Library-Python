@@ -128,7 +128,7 @@ class TestDefineConstants:
         assert len(c["dateMap"]) == len(BUNDLED_CONSTANTS["dateMap"])
         assert c["dateMap"][0] == {
             "year": 1976,
-            "days": BUNDLED_CONSTANTS["dateMap"][0]["days"],
+            "days": list(BUNDLED_CONSTANTS["dateMap"][0]["days"]),
         }
 
     def test_none_behaves_like_no_overrides(self):
@@ -352,6 +352,30 @@ class TestFindYearIndex:
 # ----------------------------------------------------------------------------------------------
 # Resolution, caching, isolation
 # ----------------------------------------------------------------------------------------------
+class TestBundledConstantsProtection:
+    def test_bundled_constants_are_read_only(self):
+        with pytest.raises(TypeError):
+            BUNDLED_CONSTANTS["epoch"] = 0
+        with pytest.raises(TypeError):
+            BUNDLED_CONSTANTS["monthEn"][0] = "X"
+        with pytest.raises(TypeError):
+            BUNDLED_CONSTANTS["dateMap"][0]["year"] = 1
+        with pytest.raises(TypeError):
+            BUNDLED_CONSTANTS["dateMap"][0]["days"][0] = 1
+        assert NepaliDate(2081, 0, 1).format("MMMM") == BUNDLED_CONSTANTS["monthEn"][0]
+
+    def test_editing_the_exported_lists_does_not_corrupt_dates(self):
+        from nepali_date_library import month_en
+
+        expected = NepaliDate(2081, 0, 1).format("MMMM")
+        original = month_en[0]
+        month_en[0] = "X"
+        try:
+            assert NepaliDate(2081, 0, 1).format("MMMM") == expected
+        finally:
+            month_en[0] = original
+
+
 class TestConstantsResolution:
     def test_bundled_class_returns_the_bundled_object(self):
         assert NepaliDate.get_constants() is BUNDLED_CONSTANTS
